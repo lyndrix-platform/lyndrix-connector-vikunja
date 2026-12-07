@@ -8,10 +8,10 @@ baut der Host aus dem `account_schema`, gespeichert wird über die Routen dieses
 | | |
 |---|---|
 | Plugin-ID | `lyndrix.connector.vikunja` (Konnektor-Name `vikunja`, Entities in Dashboards: `vikunja/todo.project_3`) |
-| Version | 0.1.0 (Entwicklungsstand, siehe [Stand und Grenzen](#stand-und-grenzen)) |
+| Version | 0.1.0 (siehe [Stand und Grenzen](#stand-und-grenzen)) |
 | API | `/api/plugins/lyndrix.connector.vikunja/accounts…` |
 | Core | ab 1.13.0 (Plugin-API 1.15), Platzierung `any` |
-| Abhängigkeit | Extended Dashboards `>=0.1.0` (der Core lädt das Plugin erst, wenn der Host aktiv ist) |
+| Abhängigkeit | Extended Dashboards `>=0.2.0` (der Core lädt das Plugin erst, wenn der Host aktiv ist) |
 
 ## Was er kann
 
@@ -50,9 +50,14 @@ Die Details stehen in `docs/`:
 
 ## Stand und Grenzen
 
-Getestet ist alles gegen eine nachgebaute Vikunja-Gegenstelle (HTTP auf `127.0.0.1`) und gegen die Prüf-Suite des
-Hosts. **Nicht** gegen ein echtes Vikunja und nicht in einem laufenden Core. Welche Endpunkte, Parameter und Felder
-dabei auf Annahmen beruhen, steht in [Entwicklung](docs/entwicklung.md#was-nicht-geprüft-ist).
+- **Geprüft:** die automatischen Tests gegen eine nachgebaute Vikunja-Gegenstelle und die Prüf-Suite des Hosts; in
+  einem echten Lyndrix-Core 1.13 mit einer Instanz und mit zwei Instanzen hinter einem Verteiler (Zugänge, Rechte,
+  Stream, Abfragen, Fehlerbilder, nur lesende Anfragen, Token in keinem Log und keiner Antwort) – ebenfalls gegen
+  die nachgebaute Gegenstelle.
+- **Nicht geprüft: ein echtes Vikunja.** Welche Endpunkte, Parameter und Felder auf Annahmen beruhen, steht in
+  [Entwicklung](docs/entwicklung.md#was-nicht-geprüft-ist). Prüfe deshalb nach dem Einrichten mit **Testen** und
+  einem Dashboard mit einer Projekt- und einer Ansichts-Entity, ob die Zahlen stimmen.
+- **Noch nicht enthalten:** persönliche Zugänge; Aufgaben anlegen oder abhaken (der Konnektor liest nur).
 
 ## Lizenz
 

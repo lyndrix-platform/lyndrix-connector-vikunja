@@ -51,8 +51,8 @@ in `tests/core_stub.py`.
 
 ## Was nicht geprüft ist
 
-Alles läuft gegen die Gegenstelle. **Nicht** geprüft sind ein echtes Vikunja und ein laufender Core. Woher die Formen
-bekannt sind:
+Die Tests laufen gegen die Gegenstelle; zusätzlich lief der Konnektor in einem echten Core 1.13 (eine und zwei
+Instanzen), ebenfalls gegen die Gegenstelle. **Nicht** geprüft ist ein echtes Vikunja. Woher die Formen bekannt sind:
 
 | Was | Herkunft |
 |---|---|
@@ -67,7 +67,7 @@ bekannt sind:
 | `401`/`403` bei einem ungültigen Token; `404` bei unbekanntem Projekt oder Ansicht | **angenommen** |
 | Die Ansichts-ID steht in der Adresse (`/projects/3/12`); Ort und Namen des Token-Menüs („API-Tokens“) in den Einstellungen | **angenommen** (Vikunja ab 0.24); die Einrichtung beschreibt es entsprechend vorsichtig |
 | Welche Token-Berechtigungen für diese vier Lesezugriffe nötig sind | **nicht geprüft**; die Einrichtung nennt nur „lesend“ |
-| `ModuleContext`: `aget_secret`, `aset_secret` (Löschen = leerer Text), `aget_all_settings`, `emit(cluster=True)` | wie beim Home-Assistant-Konnektor aus dem Core-Quelltext 1.13 gelesen, nicht in einem laufenden Core ausprobiert |
+| `ModuleContext`: `aget_secret`, `aset_secret` (Löschen = leerer Text), `aget_all_settings`, `emit(cluster=True)` | in einem laufenden Core 1.13 bestätigt (Zugang überlebt einen Neustart, Änderung erreicht die zweite Instanz) |
 
 Vor dem ersten Einsatz also: einen Zugang mit **Testen** prüfen, dann ein Dashboard mit einer Projekt-Entity und
 einer Kanban-Ansicht, die Anzahl und die Spalten mit Vikunja vergleichen und prüfen, ob sich die Zahl nach dem

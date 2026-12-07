@@ -116,7 +116,7 @@ def test_manifest(entrypoint):
     manifest = entrypoint.manifest
     assert _get(manifest, "tags") == ["tasks", "dashboard"]
     assert [(_get(d, "id"), _get(d, "version_constraint")) for d in _get(manifest, "dependencies")] == [
-        ("lyndrix.plugin.extended_dashboards", ">=0.1.0")
+        ("lyndrix.plugin.extended_dashboards", ">=0.2.0")
     ]
     assert [_get(p, "id") for p in _get(manifest, "custom_permissions")] == ["accounts.manage"]
     assert _get(manifest, "i18n_namespace") == hello_payload()["i18n_namespace"]

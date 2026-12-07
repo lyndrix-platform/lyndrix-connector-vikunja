@@ -3,7 +3,11 @@
 Alle nennenswerten Änderungen an diesem Plugin. Das Format folgt
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/); die Version entspricht der `version` im Manifest.
 
-## [0.1.0]
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+Erste veröffentlichte Version. Braucht Extended Dashboards ab 0.2.0 und Lyndrix-Core ab 1.13.0.
 
 ### Hinzugefügt
 - Konnektor `vikunja` für Extended Dashboards: `hello` mit Domain `todo`, Fähigkeiten `state` und `todo`, ohne
