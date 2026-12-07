@@ -13,6 +13,7 @@ the class of the failure, because status texts end up in front of users otherwis
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import ssl
 import urllib.error
@@ -134,14 +135,25 @@ def _get(url: str, token: str, verify_tls: bool, timeout: float, max_bytes: int)
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json", "User-Agent": USER_AGENT},
         method="GET",
     )
+    # Total on purpose: whatever a remote end does on the wire ends in one of the coarse classes, never in an
+    # exception of http.client, ssl, socket or the codecs.
     try:
         with opener.open(request, timeout=timeout) as response:
             body = response.read(max_bytes + 1)
             return Reply(response.status, body[:max_bytes], too_large=len(body) > max_bytes)
     except urllib.error.HTTPError as exc:
         return Reply(exc.code, b"")
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except http.client.HTTPException:
+        # BadStatusLine, RemoteDisconnected, IncompleteRead, LineTooLong ...: something answered, not as HTTP.
+        raise NotVikunja("the answer is not HTTP") from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, http.client.HTTPException):
+            raise NotVikunja("the answer is not HTTP") from None
         raise Unreachable("Vikunja is not reachable") from None
+    except (TimeoutError, OSError):  # includes ssl.SSLError and connection resets
+        raise Unreachable("Vikunja is not reachable") from None
+    except (ValueError, UnicodeError):  # a malformed status line or header the parser cannot read
+        raise NotVikunja("the answer is not HTTP") from None
 
 
 @dataclass(frozen=True)
@@ -193,5 +205,7 @@ async def probe(base_url: str, token: str, *, verify_tls: bool = True, timeout: 
     except (Unreachable, TimeoutError):
         return "unreachable"
     except NotFound:
+        return "not_vikunja"
+    except Exception:  # whatever a foreign answer does to the reader: it is not Vikunja
         return "not_vikunja"
     return None if isinstance(answer, list) else "not_vikunja"

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -31,6 +32,7 @@ class Request:
     path: str
     query: dict[str, str]
     authorization: str | None
+    at: float = 0.0
 
 
 @dataclass
@@ -54,6 +56,7 @@ class FakeVikunja:
         self.delay = 0.0
         self.huge = 0
         self.raw_body: bytes | None = None
+        self.raw_wire: bytes | None = None  # sent verbatim instead of an HTTP answer, then the socket closes
         self.inflight = 0
         self.max_inflight = 0
         self._server: asyncio.AbstractServer | None = None
@@ -130,7 +133,7 @@ class FakeVikunja:
                 await reader.readexactly(length)
             parts = urlsplit(target)
             query = {k: v[0] for k, v in parse_qs(parts.query, keep_blank_values=True).items()}
-            self.requests.append(Request(method, parts.path, query, headers.get("authorization")))
+            self.requests.append(Request(method, parts.path, query, headers.get("authorization"), time.monotonic()))
             self.inflight += 1
             self.max_inflight = max(self.max_inflight, self.inflight)
             try:
@@ -138,6 +141,10 @@ class FakeVikunja:
                     await asyncio.sleep(self.delay)
             finally:
                 self.inflight -= 1
+            if self.raw_wire is not None:
+                writer.write(self.raw_wire)
+                await writer.drain()
+                return
             status, content_type, body, extra = self._route(method, parts.path, query, headers.get("authorization"))
             writer.write(
                 (
