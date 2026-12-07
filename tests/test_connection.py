@@ -81,11 +81,9 @@ async def test_a_rejected_token_reports_auth_failed_and_holds(db, vk, token):
     stack.host.want("main", [PROJECT])
     await asyncio.sleep(0.1)
     assert len(vk.requests) == after_failure
-    # after the hold, fresh demand tries again (and fails once more)
-    await asyncio.sleep(0.6)
-    stack.host.want("main", [BOARD])
+    # after the hold the open stream retries once, for the whole account, and is rejected again
     await stack.host.until(lambda: stack.ctx.bus.phases("main").count("auth_failed") >= 2)
-    assert len(vk.requests) > after_failure, "a repeated rejection is reported again (it restarts the host's hold)"
+    assert len(vk.requests) - after_failure == 1, "one read per hold period, not one per entity"
     await stack.stop()
 
 

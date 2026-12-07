@@ -23,6 +23,19 @@ Alle nennenswerten Änderungen an diesem Plugin. Das Format folgt
   `/accounts/me` antwortet `404 personal_accounts_not_supported`.
 - Sprachdateien `en` und `de` für das Zugangsformular.
 
+### Behoben (vor der Veröffentlichung)
+- Eine Gegenstelle, die kein HTTP spricht (SSH-Banner, kaputte Statuszeile, abgebrochene Header oder Antwort,
+  nicht UTF-8), brachte eine Ausnahme aus dem HTTP-Helfer: `POST /accounts/test` antwortete 500, eine Abfrage
+  `internal_error` und die Phase blieb auf `connecting`. Der Helfer ist jetzt total (`not_vikunja` bzw.
+  `unreachable`); eine unerwartete Ausnahme beim Lesen einer fremden Antwort gilt als unbrauchbare Antwort
+  (`not_connected`, Phase `error`, kein Traceback).
+- Ein offenes Dashboard erholte sich nach einem abgelehnten Token nie. Jetzt folgt, solange der Bedarf besteht, nach
+  jeder Pause von 60 s genau eine Anfrage je Zugang; bei Erfolg läuft die Abfrage mit einem `full`-Zustand weiter.
+- Wechselte der Zugang durch eine Abfrage zurück zu `connected`, blieb der offene Strom tot. Jede Rückkehr aus
+  `auth_failed` oder `error` liest nun alle gewünschten Entities neu und sendet `full` (auch nach Netzfehlern,
+  `5xx` und Zeitüberschreitungen).
+- Anfragen einer Runde, die hinter einer Ablehnung warteten, gehen nicht mehr heraus.
+
 ### Sicherheit
 - Es verlässt nur `GET` den Konnektor, keine Weiterleitung wird verfolgt, kein Proxy aus der Umgebung, Antworten
   sind auf 2 MiB begrenzt, Pfade werden aus ganzen Zahlen gebaut.

@@ -29,6 +29,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
+from core.api import get_logger
+
 from ..model import limits
 from ..model.entities import parse_entity_id
 from ..model.tasks import Snapshot, attributes, state_string
@@ -37,6 +39,8 @@ from .repository import AccountRecord
 from .vikunja_client import AuthRejected, Client, NotFound, VikunjaError
 
 T = TypeVar("T")
+
+log = get_logger("Plugin:ConnectorVikunja:Link")
 
 # What users see in the status line. Short, no addresses, no upstream text.
 TEXT_AUTH = "Token abgelehnt"
@@ -111,12 +115,17 @@ class Link:
         self._due: dict[str, float] = {}
         self._titles: dict[str, tuple[str, float]] = {}
         self._need_full = False
+        # A rejection or an outage happened since the last good read: the next success is a recovery. Kept apart
+        # from ``phase``, which passes through ``connecting`` on every retry.
+        self._degraded = False
 
     # ── Status ───────────────────────────────────────────────────────────────
 
     def _set_phase(self, phase: str, error: str | None = None, *, force: bool = False) -> None:
         changed = phase != self.phase or error != self.error
         self.phase, self.error = phase, error
+        if phase in ("auth_failed", "error"):
+            self._degraded = True
         if changed or force:
             self._host.status(self.account, phase, error)
 
@@ -132,12 +141,13 @@ class Link:
     def demanded(self) -> bool:
         return bool(self.wanted) or self._busy > 0
 
+    def _hold_remaining(self) -> float:
+        if self.phase != "auth_failed" or self._auth_failed_at is None:
+            return 0.0
+        return max(0.0, self._auth_failed_at + self._host.tuning.auth_hold - time.monotonic())
+
     def _auth_hold_active(self) -> bool:
-        return (
-            self.phase == "auth_failed"
-            and self._auth_failed_at is not None
-            and time.monotonic() - self._auth_failed_at < self._host.tuning.auth_hold
-        )
+        return self._hold_remaining() > 0
 
     # ── Demand ───────────────────────────────────────────────────────────────
 
@@ -163,8 +173,6 @@ class Link:
             self._need_full = True  # nothing was forwarded so far: the next state is a full one
         for new in entities - previous:
             self._due[new] = 0.0
-        if self._auth_hold_active():
-            return  # a rejected token: not before the hold has passed
         if self.polling:
             self._signal.set()
         else:
@@ -195,6 +203,7 @@ class Link:
         self._sent.clear()
         self._due.clear()
         self._titles.clear()
+        self._degraded = False
         self._set_phase("idle")
 
     # ── Reads ────────────────────────────────────────────────────────────────
@@ -205,9 +214,14 @@ class Link:
             self._set_phase("error", TEXT_CAP)
             raise NotConnected
         if self._token is None:
-            if self.phase != "connected":
+            if self.phase == "idle":  # a retry after a rejection or an outage keeps its phase until it works
                 self._set_phase("connecting")
-            token = await host.token(self.account)
+            try:
+                token = await host.token(self.account)
+            except Exception as exc:  # a broken secret store is an outage, not a rejection
+                log.warning(f"reading the token of account '{self.account}' failed ({type(exc).__name__})")
+                self._set_phase("error", TEXT_SECRET)
+                raise NotConnected from None
             if token is None:
                 if self.record.has_token:
                     # The account says a token is stored but the store gave none: Vault is away (boot, seal),
@@ -217,7 +231,7 @@ class Link:
                     self._reject(TEXT_NO_TOKEN)
                 raise NotConnected
             self._token = token
-        elif self.phase not in ("connected", "connecting"):
+        elif self.phase == "idle":
             self._set_phase("connecting")
         return Client(self.record.base_url, self._token, self.record.verify_tls, timeout=host.tuning.http_timeout)
 
@@ -228,6 +242,8 @@ class Link:
         if self._closed or self._auth_hold_active():
             raise NotConnected
         async with self._slots:
+            if self._auth_hold_active():
+                raise NotConnected  # a sibling read of the same burst was rejected while this one waited
             client = await self._client()
             try:
                 result = await op(client)
@@ -240,13 +256,30 @@ class Link:
             except VikunjaError as exc:
                 self._set_phase("error", _ERROR_TEXT.get(exc.code, TEXT_UNREACHABLE))
                 raise NotConnected from None
+            except Exception as exc:
+                # Whatever a remote answer does to the code reading it is the remote's misbehaviour, not an
+                # internal error: report it like an unusable answer (class name only, no traceback).
+                log.warning(f"an answer of account '{self.account}' could not be read ({type(exc).__name__})")
+                self._set_phase("error", TEXT_NOT_VIKUNJA)
+                raise NotConnected from None
         self._ok()
         return result
 
     def _ok(self) -> None:
-        if not self._closed and self.phase != "connected":
-            self._auth_failed_at = None
-            self._set_phase("connected")
+        if self._closed or self.phase == "connected":
+            return
+        recovered, self._degraded = self._degraded, False
+        self._auth_failed_at = None
+        self._set_phase("connected")
+        if recovered and self.wanted:
+            # Back after a rejection or an outage, from whichever read noticed first (a poll, a query): the
+            # stream gets a complete picture again and every wanted entity is read at once.
+            self._need_full = True
+            self._due = dict.fromkeys(self.wanted, 0.0)
+            if self.polling:
+                self._signal.set()
+            else:
+                self._ensure_runner()
 
     def _reject(self, text: str) -> None:
         # Parallel reads of one burst are rejected together: report that once. A rejection after the hold ran
@@ -288,14 +321,23 @@ class Link:
         delay = tuning.backoff_start
         try:
             while not self._closed and self.wanted:
-                if self._auth_hold_active():
-                    return  # fresh demand after the hold, or new credentials, restart this
+                if self.phase == "auth_failed":
+                    remaining = self._hold_remaining()
+                    if remaining > 0:
+                        await self._pause(remaining)  # no request during the hold
+                        continue
+                    # The hold is over and the stream still wants the account: one read for the whole account
+                    # (not one per entity). Success resumes everything through ``_ok``; a rejection starts the
+                    # next hold.
+                    await self._poll(sorted(self.wanted)[:1])
+                    continue
                 now = time.monotonic()
-                due = [entity for entity in sorted(self.wanted) if self._due.get(entity, 0.0) <= now]
+                # A pending full state needs the whole wanted set read in one round.
+                due = [entity for entity in sorted(self.wanted) if self._need_full or self._due.get(entity, 0.0) <= now]
                 if due:
                     failed = await self._poll(due)
                     if self.phase == "auth_failed":
-                        return
+                        continue  # the hold starts: the top of the loop waits it out
                     if failed:
                         await self._pause(delay * (0.5 + random.random() / 2))
                         delay = min(delay * 2, tuning.backoff_max)
@@ -336,7 +378,7 @@ class Link:
             elif entity in self.wanted:
                 self._due[entity] = self._next_due(time.monotonic())
                 self._store(entity, result, changes)
-        self._emit(changes)
+        self._emit(changes, complete=set(entities) >= self.wanted)
         return failed
 
     async def _poll_one(self, entity: str) -> Snapshot:
@@ -372,10 +414,12 @@ class Link:
             self._sent[entity] = wire
             changes[entity] = wire
 
-    def _emit(self, changes: dict[str, dict[str, Any] | None]) -> None:
+    def _emit(self, changes: dict[str, dict[str, Any] | None], *, complete: bool = True) -> None:
         if not self.wanted or self.phase != "connected":
             return
         if self._need_full:
+            if not complete:
+                return  # a partial round (the single read after a hold): the full state follows with the next one
             self._need_full = False
             full = {entity: self._cache[entity] for entity in sorted(self.wanted) if entity in self._cache}
             self._sent = dict(full)
@@ -390,6 +434,7 @@ class Link:
         once when the stream still wants the account."""
         self._cancel_idle()
         self._auth_failed_at = None
+        self._degraded = False
         self._token = None
         runner = self._runner
         if runner is not None and not runner.done():

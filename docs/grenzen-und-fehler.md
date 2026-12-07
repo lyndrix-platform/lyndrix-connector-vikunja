@@ -33,7 +33,7 @@ enthält deshalb nie eine Adresse, ein Token oder eine Meldung von Vikunja.
 | Phase | Text | Bedeutung | Was tun |
 |---|---|---|---|
 | `idle` | – | keine Abfrage (kein Bedarf, Nachlauf vorbei, oder neue Zugangsdaten) | nichts |
-| `connecting` | – | die erste Anfrage läuft | – |
+| `connecting` | – | die erste Anfrage nach `idle` läuft (eine Wiederholung nach Fehler behält ihre Phase, bis sie klappt) | – |
 | `connected` | – | die letzte Anfrage hat funktioniert | – |
 | `auth_failed` | „Token abgelehnt“ | Vikunja hat das Token abgelehnt (`401` oder `403`) | neues Token erstellen und beim Zugang eintragen; Rechte und Ablaufdatum des Tokens prüfen |
 | `auth_failed` | „Kein Token hinterlegt“ | beim Zugang ist kein Token gespeichert | Token eintragen |
@@ -43,10 +43,23 @@ enthält deshalb nie eine Adresse, ein Token oder eine Meldung von Vikunja.
 | `error` | „Zugangsdaten nicht lesbar“ | das Token ist gespeichert, aber der Secret-Store (Vault) antwortet nicht | Vault prüfen; wird erneut versucht |
 | `error` | „Zu viele Verbindungen“ | die Obergrenze je Instanz ist erreicht | Obergrenze erhöhen oder weniger Zugänge gleichzeitig nutzen |
 
-Ein abgelehntes Token versucht der Konnektor **nicht** von sich aus erneut: Wiederholte Fehlanmeldungen füllen das
-Log von Vikunja und lösen dort unter Umständen eine Sperre aus. Frühestens nach 60 s und nur, wenn wieder Bedarf
-entsteht (neuer `dash:want`, Abfrage), folgt ein neuer Versuch. Läuft eine Anfrage gleichzeitig mit anderen in
-dieselbe Ablehnung, wird sie einmal gemeldet.
+Ein abgelehntes Token wird nicht im Takt wiederholt: Wiederholte Fehlanmeldungen füllen das Log von Vikunja und
+lösen dort unter Umständen eine Sperre aus. Stattdessen gilt eine **Pause von 60 s**, in der keine Anfrage
+herausgeht (auch keine Abfrage). Ist ein Dashboard offen (der Bedarf ist nicht leer), folgt danach **genau eine**
+Anfrage je Pause und Zugang, nicht je Entity. Ein falsches Token kostet so eine Anfrage pro Minute. Klappt sie, setzt
+die Abfrage fort und der Konnektor sendet wieder einen `full`-Zustand; wird sie erneut abgelehnt, beginnt die nächste
+Pause. Ohne Bedarf gibt es keine Wiederholung. Neue Zugangsdaten wirken sofort. Gleichzeitige Anfragen derselben
+Runde, die in dieselbe Ablehnung laufen, werden einmal gemeldet.
+
+**Rückkehr:** Jeder Wechsel zurück zu `connected` nach `auth_failed` oder `error` (gleich welche Anfrage ihn bemerkt:
+die Abfrage im Takt oder eine Abfrage `todo`/`states`) liest alle gewünschten Entities sofort neu und sendet einen
+`full`-Zustand. Bei Ausfällen (Netzfehler, `5xx`, `429`, Zeitüberschreitung) wiederholt der Konnektor mit Backoff, solange
+der Bedarf besteht.
+
+**Fremde Gegenstellen:** Antwortet unter der Adresse etwas, das kein HTTP spricht (zum Beispiel ein SSH-Dienst),
+eine abgebrochene oder unlesbare Antwort kommt, ist das `not_vikunja` beim Test und „Adresse antwortet nicht wie
+Vikunja“ im Status; Netzfehler und TLS-Fehler sind `unreachable`. Eine Abfrage antwortet dann `not_connected`, nie
+`internal_error`, und die Phase bleibt nicht auf `connecting` stehen.
 
 ### Typische Ursachen bei `auth_failed`
 
@@ -61,10 +74,10 @@ dieselbe Ablehnung, wird sie einmal gemeldet.
 | `unknown_account` | der Zugang existiert nicht |
 | `bad_entity`, `bad_parameter`, `bad_query` | Anfrage ungültig; der Konnektor hat **vor** jeder Anfrage an Vikunja abgelehnt (`bad_query`: andere Art als `todo`, `states`) |
 | `action_not_declared` | jeder `dash:call`: Der Konnektor hat keine Aktionen |
-| `not_connected` | Vikunja ließ sich nicht erreichen oder antwortete unbrauchbar (Token abgelehnt, nicht erreichbar, Obergrenze, fremde Antwort) |
+| `not_connected` | Vikunja ließ sich nicht erreichen oder antwortete unbrauchbar (Token abgelehnt, nicht erreichbar, Obergrenze, fremde oder kaputte Antwort); die Phase steht dann auf `error` bzw. `auth_failed` |
 | `not_found` | Projekt oder Ansicht gibt es nicht (oder der Benutzer darf sie nicht sehen) |
 | `timeout` | Vikunja antwortete nicht in 9 s |
-| `internal_error` | unerwarteter Fehler im Konnektor; steht im Log (ohne Zugangsdaten) |
+| `internal_error` | unerwarteter Fehler im Konnektor selbst (nie die Folge einer Gegenstelle); steht im Log (ohne Zugangsdaten) |
 
 ## Was der Konnektor bewusst nicht tut
 
