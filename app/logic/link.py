@@ -63,10 +63,21 @@ class NotConnected(Exception):
     reported already; the caller answers ``not_connected``."""
 
 
+async def real_wait(event: asyncio.Event, seconds: float) -> None:
+    """Wait for ``event`` for at most ``seconds`` (real time)."""
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(event.wait(), seconds)
+
+
 @dataclass(frozen=True)
 class Tuning:
-    """Timings and caps. Tests shorten them."""
+    """Timings and caps. Tests shorten them, and replace the clock: ``clock`` (monotonic seconds), ``wall``
+    (epoch seconds, for ``lc``) and ``wait(event, seconds)`` (every pause: poll interval, backoff, hold, linger)
+    can be driven by a fake clock that is advanced explicitly."""
 
+    clock: Callable[[], float] = time.monotonic
+    wall: Callable[[], float] = time.time
+    wait: Callable[[asyncio.Event, float], Awaitable[None]] = real_wait
     interval: float = limits.DEFAULT_INTERVAL_SECONDS
     jitter: float = limits.INTERVAL_JITTER
     parallel: int = limits.PARALLEL_REQUESTS
@@ -105,7 +116,7 @@ class Link:
         self._busy = 0
         self._runner: asyncio.Task[None] | None = None
         self._signal = asyncio.Event()
-        self._idle: asyncio.TimerHandle | None = None
+        self._idle: asyncio.Task[None] | None = None
         self._auth_failed_at: float | None = None
         self._closed = False
         self._slots = asyncio.Semaphore(host.tuning.parallel)
@@ -141,10 +152,13 @@ class Link:
     def demanded(self) -> bool:
         return bool(self.wanted) or self._busy > 0
 
+    def _now(self) -> float:
+        return self._host.tuning.clock()
+
     def _hold_remaining(self) -> float:
         if self.phase != "auth_failed" or self._auth_failed_at is None:
             return 0.0
-        return max(0.0, self._auth_failed_at + self._host.tuning.auth_hold - time.monotonic())
+        return max(0.0, self._auth_failed_at + self._host.tuning.auth_hold - self._now())
 
     def _auth_hold_active(self) -> bool:
         return self._hold_remaining() > 0
@@ -189,10 +203,16 @@ class Link:
             self._idle.cancel()
             self._idle = None
 
+    async def _linger(self, deadline: float) -> None:
+        await self._host.tuning.wait(asyncio.Event(), max(0.0, deadline - self._now()))
+        self._on_idle()
+
     def _schedule_idle(self) -> None:
         if self._closed or self.demanded or self._idle is not None or self.phase == "idle":
             return
-        self._idle = asyncio.get_running_loop().call_later(self._host.tuning.linger, self._on_idle)
+        self._idle = asyncio.get_running_loop().create_task(
+            self._linger(self._now() + self._host.tuning.linger), name=f"vikunja_linger:{self.account}"
+        )
 
     def _on_idle(self) -> None:
         self._idle = None
@@ -285,7 +305,7 @@ class Link:
         # Parallel reads of one burst are rejected together: report that once. A rejection after the hold ran
         # out is reported again (that restarts the host's hold too).
         repeated_in_burst = self._auth_hold_active()
-        self._auth_failed_at = time.monotonic()
+        self._auth_failed_at = self._now()
         self._token = None
         self._set_phase("auth_failed", text, force=not repeated_in_burst)
 
@@ -326,12 +346,12 @@ class Link:
                     if remaining > 0:
                         await self._pause(remaining)  # no request during the hold
                         continue
-                    # The hold is over and the stream still wants the account: one read for the whole account
-                    # (not one per entity). Success resumes everything through ``_ok``; a rejection starts the
-                    # next hold.
-                    await self._poll(sorted(self.wanted)[:1])
+                    # The hold is over and the stream still wants the account: the round proves the account with
+                    # one read (``_poll``), so a rejection costs one request per hold, not one per entity.
+                    # Success reads the rest in the same round; a rejection starts the next hold.
+                    await self._poll(sorted(self.wanted))
                     continue
-                now = time.monotonic()
+                now = self._now()
                 # A pending full state needs the whole wanted set read in one round.
                 due = [entity for entity in sorted(self.wanted) if self._need_full or self._due.get(entity, 0.0) <= now]
                 if due:
@@ -345,7 +365,7 @@ class Link:
                     delay = tuning.backoff_start
                 upcoming = [self._due.get(entity, 0.0) for entity in self.wanted]
                 if upcoming:
-                    await self._pause(max(0.0, min(upcoming) - time.monotonic()))
+                    await self._pause(max(0.0, min(upcoming) - self._now()))
         finally:
             self._runner = None
             self._signal.set()
@@ -353,12 +373,23 @@ class Link:
     async def _pause(self, seconds: float) -> None:
         """Sleep, but wake up when the want changes."""
         self._signal.clear()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._signal.wait(), seconds)
+        await self._host.tuning.wait(self._signal, seconds)
 
     async def _poll(self, entities: list[str]) -> bool:
-        """Read these entities (in parallel within the slots). ``True`` when at least one read failed."""
-        results = await asyncio.gather(*(self._poll_one(entity) for entity in entities), return_exceptions=True)
+        """Read these entities. ``True`` when at least one read failed.
+
+        While the account is not proven (anything but an established ``connected``: first contact, a retry after an
+        outage or a rejection) exactly one entity is read first. Only when that read worked are the others read, in
+        parallel within the slots. A wrong token or a dead server therefore costs one request per attempt."""
+        results: list[Any] = []
+        if self.phase != "connected" and len(entities) > 1:
+            results = await self._read([entities[0]])
+            if self.phase != "connected":
+                entities = entities[:1]  # not proven: the rest waits for the next attempt
+            else:
+                results += await self._read(entities[1:])
+        else:
+            results = await self._read(entities)
         failed = False
         changes: dict[str, dict[str, Any] | None] = {}
         for entity, result in zip(entities, results, strict=True):
@@ -366,7 +397,7 @@ class Link:
                 failed = True
             elif isinstance(result, NotFound):
                 if entity in self.wanted:
-                    self._due[entity] = self._next_due(time.monotonic())
+                    self._due[entity] = self._next_due(self._now())
                 if entity in self._cache:
                     del self._cache[entity]
                     if self._sent.pop(entity, None) is not None:
@@ -376,23 +407,26 @@ class Link:
                     raise result
                 failed = True  # an answer that cannot be used: handled like an outage, never fatal
             elif entity in self.wanted:
-                self._due[entity] = self._next_due(time.monotonic())
+                self._due[entity] = self._next_due(self._now())
                 self._store(entity, result, changes)
         self._emit(changes, complete=set(entities) >= self.wanted)
         return failed
+
+    async def _read(self, entities: list[str]) -> list[Any]:
+        return list(await asyncio.gather(*(self._poll_one(entity) for entity in entities), return_exceptions=True))
 
     async def _poll_one(self, entity: str) -> Snapshot:
         ref = parse_entity_id(entity)
         assert ref is not None  # only valid ids are ever wanted
         cached = self._titles.get(entity)
-        fresh = cached is not None and time.monotonic() - cached[1] < self._host.tuning.title_ttl
+        fresh = cached is not None and self._now() - cached[1] < self._host.tuning.title_ttl
 
         async def read(client: Client) -> Snapshot:
             return await fetch_snapshot(client, ref, title=cached[0] if fresh and cached else None)
 
         snapshot = await self.guarded(read)
         if entity in self.wanted and not fresh:
-            self._titles[entity] = (snapshot.title, time.monotonic())
+            self._titles[entity] = (snapshot.title, self._now())
         return snapshot
 
     # ── State ────────────────────────────────────────────────────────────────
@@ -406,7 +440,7 @@ class Link:
         }
         known = self._cache.get(entity)
         if known is None or (known["s"], known["a"]) != (wire["s"], wire["a"]):
-            wire["lc"] = int(time.time())  # when this connector saw the change
+            wire["lc"] = int(self._host.tuning.wall())  # when this connector saw the change
         else:
             wire["lc"] = known["lc"]
         self._cache[entity] = wire

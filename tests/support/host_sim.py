@@ -45,9 +45,13 @@ class HostSim:
         assert reply is not None, "no reply to dash:query"
         return reply
 
+    async def settle(self) -> None:
+        """Wait until every bus handler that is a task (``dash:want`` ...) has run."""
+        await self.until(lambda: not self.bus._tasks)
+
     async def until(self, predicate: Any, timeout: float = 3.0) -> Any:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
+        deadline = loop.time() + max(timeout * 5, 15.0)  # generous: a loaded machine must not fail a test
         while True:
             value = predicate()
             if value:

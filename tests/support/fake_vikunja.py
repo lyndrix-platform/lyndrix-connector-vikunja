@@ -57,6 +57,7 @@ class FakeVikunja:
         self.huge = 0
         self.raw_body: bytes | None = None
         self.raw_wire: bytes | None = None  # sent verbatim instead of an HTTP answer, then the socket closes
+        self.gate: asyncio.Event | None = None  # while set and closed, every read waits here
         self.inflight = 0
         self.max_inflight = 0
         self._server: asyncio.AbstractServer | None = None
@@ -137,6 +138,8 @@ class FakeVikunja:
             self.inflight += 1
             self.max_inflight = max(self.max_inflight, self.inflight)
             try:
+                if self.gate is not None:
+                    await self.gate.wait()
                 if self.delay:
                     await asyncio.sleep(self.delay)
             finally:

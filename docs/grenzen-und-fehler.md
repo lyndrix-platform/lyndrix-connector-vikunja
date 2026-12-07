@@ -51,6 +51,12 @@ die Abfrage fort und der Konnektor sendet wieder einen `full`-Zustand; wird sie 
 Pause. Ohne Bedarf gibt es keine Wiederholung. Neue Zugangsdaten wirken sofort. Gleichzeitige Anfragen derselben
 Runde, die in dieselbe Ablehnung laufen, werden einmal gemeldet.
 
+**Erst eine Anfrage, dann der Rest:** Solange ein Zugang nicht bewiesen ist (Phase nicht `connected`: erster Kontakt,
+Wiederholung nach einem Ausfall oder einer Ablehnung), liest der Konnektor in einer Runde zuerst genau eine Entity.
+Klappt sie, liest dieselbe Runde die übrigen parallel (höchstens 4 gleichzeitig); schlägt sie fehl, bleibt es bei dieser
+einen Anfrage. Ein falsches Token oder ein toter Server kostet dadurch eine Anfrage je Versuch, nicht eine je Entity.
+Der `full`-Zustand geht weiterhin erst hinaus, wenn die ganze gewünschte Menge gelesen wurde.
+
 **Rückkehr:** Jeder Wechsel zurück zu `connected` nach `auth_failed` oder `error` (gleich welche Anfrage ihn bemerkt:
 die Abfrage im Takt oder eine Abfrage `todo`/`states`) liest alle gewünschten Entities sofort neu und sendet einen
 `full`-Zustand. Bei Ausfällen (Netzfehler, `5xx`, `429`, Zeitüberschreitung) wiederholt der Konnektor mit Backoff, solange

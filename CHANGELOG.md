@@ -38,7 +38,11 @@ Erste veröffentlichte Version. Braucht Extended Dashboards ab 0.2.0 und Lyndrix
 - Wechselte der Zugang durch eine Abfrage zurück zu `connected`, blieb der offene Strom tot. Jede Rückkehr aus
   `auth_failed` oder `error` liest nun alle gewünschten Entities neu und sendet `full` (auch nach Netzfehlern,
   `5xx` und Zeitüberschreitungen).
-- Anfragen einer Runde, die hinter einer Ablehnung warteten, gehen nicht mehr heraus.
+- Anfragen einer Runde, die hinter einer Ablehnung warteten, gehen nicht mehr heraus. Dazu liest der Konnektor bei
+  einem nicht bewiesenen Zugang (nicht `connected`) zuerst genau eine Entity und erst nach deren Erfolg die übrigen
+  parallel; bei Ablehnung oder Ausfall bleibt es bei einer Anfrage. Der `full`-Zustand wartet weiter auf die ganze Menge.
+- Die Tests waren zeitabhängig (kurze Pausen mit echtem Schlafen, Zeitstempel von Hand verschoben). `Tuning` nimmt
+  jetzt Uhr, Wanduhr und Wartefunktion entgegen; die Tests schieben eine Testuhr gezielt weiter.
 
 ### Sicherheit
 - Es verlässt nur `GET` den Konnektor, keine Weiterleitung wird verfolgt, kein Proxy aus der Umgebung, Antworten

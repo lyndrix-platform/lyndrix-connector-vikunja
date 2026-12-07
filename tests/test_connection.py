@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 
 from app.model import limits
+from tests.support.clock import FakeClock
 from tests.support.data import seed
 from tests.support.fake_vikunja import FakeVikunja
 from tests.support.stack import FAST, make_stack
@@ -17,30 +18,36 @@ BOARD = "todo.project_1_view_11"
 
 async def test_polling_stops_with_the_want_and_the_account_idles_after_the_linger(db, vk, token):
     seed(vk)
-    stack = await make_stack(tuning=replace(FAST, linger=0.5))
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, linger=60.0, interval=10.0))
     await stack.add_account("main", vk.url, token)
     stack.host.want("main", [PROJECT])
     await stack.host.until(lambda: stack.host.full_states("main"))
     stack.host.want("main", [])
-    await asyncio.sleep(0.15)
+    await stack.host.settle()
     seen = len(vk.requests)
+    await clock.advance(59)
+    await asyncio.sleep(0.05)
     assert stack.ctx.bus.phases("main")[-1] == "connected", "still connected during the linger"
-    await asyncio.sleep(0.2)
     assert len(vk.requests) == seen, "no polling once the want is empty"
-    await stack.host.until(lambda: stack.ctx.bus.phases("main")[-1] == "idle", timeout=2)
-    await asyncio.sleep(0.3)
+    await clock.advance(2)
+    await stack.host.until(lambda: stack.ctx.bus.phases("main")[-1] == "idle")
+    await clock.advance(500)
+    await asyncio.sleep(0.05)
     assert len(vk.requests) == seen
     await stack.stop()
 
 
 async def test_a_want_that_returns_within_the_linger_keeps_lc_and_sends_full_again(db, vk, token):
     seed(vk)
-    stack = await make_stack(tuning=replace(FAST, linger=3.0))
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, linger=300.0, interval=1000.0))
     await stack.add_account("main", vk.url, token)
     stack.host.want("main", [PROJECT])
     first = (await stack.host.until(lambda: stack.host.full_states("main")))[0]
     stack.host.want("main", [])
-    await asyncio.sleep(1.1)  # past a second boundary: a re-read value would get a new lc
+    await stack.host.settle()
+    await clock.advance(120)  # the wall clock moves: a re-read value would get a new lc
     stack.host.want("main", [PROJECT])
     await stack.host.until(lambda: len(stack.host.full_states("main")) == 2)
     assert stack.host.full_states("main")[1]["changes"][PROJECT]["lc"] == first["changes"][PROJECT]["lc"]
@@ -64,26 +71,29 @@ async def test_no_state_goes_out_for_an_account_nobody_wants(db, vk, token):
 
 async def test_a_rejected_token_reports_auth_failed_and_holds(db, vk, token):
     seed(vk)
-    stack = await make_stack(tuning=replace(FAST, auth_hold=0.6))
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, auth_hold=60.0))
     await stack.add_account("main", vk.url, "wrong-token-dummy")
     stack.host.want("main", [PROJECT, BOARD])
     await stack.host.until(lambda: stack.ctx.bus.phases("main")[-1:] == ["auth_failed"])
     status = [p for p in stack.ctx.bus.topics("dash:status") if p["phase"] == "auth_failed"][-1]
     assert status["error"] == "Token abgelehnt" and "wrong-token" not in str(status)
-    after_failure = len(vk.requests)
-    assert after_failure <= 3, "one burst, no retry storm"
-    assert stack.ctx.bus.phases("main").count("auth_failed") == 1, "reported once for the whole burst"
-    await asyncio.sleep(0.4)
-    assert len(vk.requests) == after_failure, "no request during the hold"
+    assert len(vk.requests) == 1, "first contact: one read proves the account, a wrong token costs one request"
+    assert stack.ctx.bus.phases("main").count("auth_failed") == 1
+    await clock.advance(59)
+    await asyncio.sleep(0.05)
+    assert len(vk.requests) == 1, "no request during the hold"
     # during the hold queries and wants are refused without a request
     reply = await stack.host.query("main", "todo", {"entity_id": PROJECT})
-    assert reply["error"]["code"] == "not_connected" and len(vk.requests) == after_failure
+    assert reply["error"]["code"] == "not_connected" and len(vk.requests) == 1
     stack.host.want("main", [PROJECT])
-    await asyncio.sleep(0.1)
-    assert len(vk.requests) == after_failure
+    await stack.host.settle()
+    await asyncio.sleep(0.05)
+    assert len(vk.requests) == 1
     # after the hold the open stream retries once, for the whole account, and is rejected again
+    await clock.advance(2)
     await stack.host.until(lambda: stack.ctx.bus.phases("main").count("auth_failed") >= 2)
-    assert len(vk.requests) - after_failure == 1, "one read per hold period, not one per entity"
+    assert len(vk.requests) == 2, "one read per hold period, not one per entity"
     await stack.stop()
 
 
@@ -129,20 +139,25 @@ async def test_vault_away_is_an_outage_not_a_rejection(db, vk, token):
 
 async def test_an_outage_backs_off_and_recovers(db, vk, token):
     seed(vk)
-    stack = await make_stack()
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, backoff_start=1.0, backoff_max=60.0))
     await stack.add_account("main", vk.url, token)
     vk.status = 503
-    stack.host.want("main", [PROJECT])
+    stack.host.want("main", [PROJECT, BOARD])
     await stack.host.until(lambda: stack.ctx.bus.phases("main")[-1:] == ["error"])
     status = [p for p in stack.ctx.bus.topics("dash:status") if p["phase"] == "error"][-1]
     assert status["error"] == "Vikunja nicht erreichbar"
     assert not stack.host.states("main")
-    seen = len(vk.requests)
-    await asyncio.sleep(0.5)
-    retries = len(vk.requests) - seen
-    assert 1 <= retries <= 6, "retries with backoff, not in a loop"
+    assert len(vk.requests) == 1, "a dead server gets one attempt per backoff step, not one per entity"
+    await clock.advance(0.4)  # the shortest first backoff is 0.5 s
+    await asyncio.sleep(0.05)
+    assert len(vk.requests) == 1
+    # each backoff step (1 s, then 2 s, then 4 s at most) yields exactly one more attempt
+    for expected, step in ((2, 1.01), (3, 2.01), (4, 4.01)):
+        await clock.advance(step)
+        await stack.host.until(lambda expected=expected: len(vk.requests) == expected)
     vk.status = None
-    await stack.host.until(lambda: stack.host.full_states("main"), timeout=3)
+    await clock.drive(lambda: stack.host.full_states("main"), step=8.0)
     assert stack.ctx.bus.phases("main")[-1] == "connected"
     await stack.stop()
 

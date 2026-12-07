@@ -2,8 +2,9 @@
 
 import asyncio
 
+from tests.support.clock import FakeClock
 from tests.support.data import seed
-from tests.support.stack import make_stack
+from tests.support.stack import FAST, make_stack
 
 PROJECT = "todo.project_1"
 BOARD = "todo.project_1_view_11"
@@ -40,15 +41,24 @@ async def test_project_and_board_entities(db, vk, token):
     await stack.stop()
 
 
+def tasks_reads(vk, project=1):
+    return vk.count(path=f"/api/v1/projects/{project}/tasks")
+
+
 async def test_poll_interval_and_one_request_per_entity(db, vk, token):
     seed(vk)
-    stack = await make_stack()  # interval 0.1 s
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, interval=60.0))
     await stack.add_account("main", vk.url, token)
     stack.host.want("main", [PROJECT])
     await stack.host.until(lambda: stack.host.full_states("main"))
-    await asyncio.sleep(0.55)
-    tasks = vk.count(path="/api/v1/projects/1/tasks")
-    assert 4 <= tasks <= 8, tasks
+    assert tasks_reads(vk) == 1 and vk.count(path="/api/v1/projects/1") == 1
+    await clock.advance(59)
+    await asyncio.sleep(0.05)
+    assert tasks_reads(vk) == 1, "nothing before the interval is over"
+    for expected in (2, 3, 4):
+        await clock.advance(61)
+        await stack.host.until(lambda expected=expected: tasks_reads(vk) == expected)
     assert vk.count(path="/api/v1/projects/1") == 1, "the title is read once, not on every poll"
     assert {r.query["filter"] for r in vk.requests if r.path.endswith("/tasks")} == {"done = false"}
     await stack.stop()
@@ -58,38 +68,63 @@ async def test_at_most_four_reads_at_a_time_per_account(db, vk, token):
     seed(vk)
     for project in range(3, 14):
         vk.add_project(project, f"Test project {project}")
-    vk.delay = 0.05
-    stack = await make_stack()
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, interval=60.0))
     await stack.add_account("main", vk.url, token)
     stack.host.want("main", [f"todo.project_{p}" for p in range(1, 14)])
-    await stack.host.until(lambda: stack.host.full_states("main"), timeout=5)
+    await stack.host.until(lambda: stack.host.full_states("main"))
+    # the second round: hold every read at the server until four are in flight
+    vk.gate = asyncio.Event()
+    vk.max_inflight = 0
+    await clock.advance(61)
+    await stack.host.until(lambda: vk.inflight == 4)
+    await asyncio.sleep(0.1)
+    assert vk.inflight == 4 and vk.max_inflight == 4, "four at a time, not more"
+    vk.gate.set()
+    await stack.host.until(lambda: tasks_reads(vk, 13) == 2)
     assert vk.max_inflight == 4
     await stack.stop()
 
 
-async def test_unchanged_results_send_nothing_and_keep_lc(db, vk, token, monkeypatch):
+async def test_the_first_contact_reads_one_entity_before_the_rest(db, vk, token):
     seed(vk)
-    clock = {"now": 1_800_000_000}
-    from app.logic import link as link_module
-
-    monkeypatch.setattr(link_module.time, "time", lambda: clock["now"])
     stack = await make_stack()
     await stack.add_account("main", vk.url, token)
+    vk.gate = asyncio.Event()
+    stack.host.want("main", [PROJECT, BOARD, "todo.project_2"])
+    await stack.host.until(lambda: vk.inflight == 1)
+    await asyncio.sleep(0.1)
+    assert vk.inflight == 1 and len(vk.requests) == 1, "the account is proven with one read first"
+    vk.gate.set()
+    full = (await stack.host.until(lambda: stack.host.full_states("main")))[0]
+    assert set(full["changes"]) == {PROJECT, BOARD, "todo.project_2"}, "the full state needs the whole set"
+    await stack.stop()
+
+
+async def test_unchanged_results_send_nothing_and_keep_lc(db, vk, token):
+    seed(vk)
+    clock = FakeClock()
+    stack = await make_stack(tuning=clock.tuning(FAST, interval=60.0))
+    await stack.add_account("main", vk.url, token)
     stack.host.want("main", [PROJECT])
-    await stack.host.until(lambda: stack.host.full_states("main"))
-    clock["now"] += 100
-    await asyncio.sleep(0.45)  # several polls, nothing changed
+    first = (await stack.host.until(lambda: stack.host.full_states("main")))[0]
+    lc = first["changes"][PROJECT]["lc"]
+    for expected in (2, 3, 4):  # several polls, nothing changed
+        await clock.advance(100)
+        await stack.host.until(lambda expected=expected: tasks_reads(vk) == expected)
+    await asyncio.sleep(0.05)
     assert len(stack.host.states("main")) == 1
     vk.add_task(1, 105, "Test task four")
+    await clock.advance(61)
     delta = (await stack.host.until(lambda: [p for p in stack.host.states("main") if not p["full"]]))[0]
-    assert delta["changes"][PROJECT]["s"] == "4" and delta["changes"][PROJECT]["lc"] == 1_800_000_100
+    assert delta["changes"][PROJECT]["s"] == "4" and delta["changes"][PROJECT]["lc"] == lc + 361
     # a change in the attributes alone (the project is renamed) moves lc as well
-    clock["now"] += 50
     vk.projects[1]["title"] = "Renamed Project"
     stack.connector._links["main"]._titles.clear()  # the title is reused for a while; force the re-read
+    await clock.advance(61)
     await stack.host.until(lambda: len(stack.host.states("main")) >= 3)
     last = stack.host.states("main")[-1]["changes"][PROJECT]
-    assert last["a"]["friendly_name"] == "Renamed Project" and last["lc"] == 1_800_000_150
+    assert last["a"]["friendly_name"] == "Renamed Project" and last["lc"] == lc + 422
     await stack.stop()
 
 
