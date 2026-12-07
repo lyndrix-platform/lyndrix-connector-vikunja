@@ -1,0 +1,35 @@
+# Tool configuration only — the plugin is not a Python package.
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["vendor", "node_modules"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF", "S"]
+ignore = [
+    "B008",    # Depends(...) in argument defaults is how FastAPI declares dependencies
+    "RUF001",  # German status texts contain typographic characters on purpose
+    "RUF002",
+    "RUF003",
+    "S101",    # assert narrows Optional for the type checker; tests are asserts
+    "S311",    # random is used for reconnect jitter, not for secrets
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108", "S113", "S310"]  # fixture values named "token", local HTTP
+
+[tool.black]
+line-length = 120
+target-version = ["py311"]
+extend-exclude = "vendor|node_modules"
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+files = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning:starlette.*"]

@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Plugin React UI build toolchain
+node_modules/
+
+# Installed at plugin install time
+vendor/
+
+# Local preview build (npm run preview:build)
+dev/.out/
