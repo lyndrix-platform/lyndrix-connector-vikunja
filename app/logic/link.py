@@ -126,6 +126,9 @@ class Link:
         self._due: dict[str, float] = {}
         self._titles: dict[str, tuple[str, float]] = {}
         self._need_full = False
+        # Which entity proves an unproven account next. Moves on after every failed proof, so one entity that keeps
+        # failing on its own (a project whose answer is too large, a broken view) cannot starve the others.
+        self._probe = 0
         # A rejection or an outage happened since the last good read: the next success is a recovery. Kept apart
         # from ``phase``, which passes through ``connecting`` on every retry.
         self._degraded = False
@@ -380,11 +383,15 @@ class Link:
 
         While the account is not proven (anything but an established ``connected``: first contact, a retry after an
         outage or a rejection) exactly one entity is read first. Only when that read worked are the others read, in
-        parallel within the slots. A wrong token or a dead server therefore costs one request per attempt."""
+        parallel within the slots. A wrong token or a dead server therefore costs one request per attempt. The
+        proving entity rotates after a failed proof (see ``_probe``)."""
         results: list[Any] = []
         if self.phase != "connected" and len(entities) > 1:
-            results = await self._read([entities[0]])
+            first = self._probe % len(entities)
+            entities = entities[first:] + entities[:first]
+            results = await self._read(entities[:1])
             if self.phase != "connected":
+                self._probe += 1
                 entities = entities[:1]  # not proven: the rest waits for the next attempt
             else:
                 results += await self._read(entities[1:])

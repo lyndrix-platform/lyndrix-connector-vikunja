@@ -41,6 +41,8 @@ Erste veröffentlichte Version. Braucht Extended Dashboards ab 0.2.0 und Lyndrix
 - Anfragen einer Runde, die hinter einer Ablehnung warteten, gehen nicht mehr heraus. Dazu liest der Konnektor bei
   einem nicht bewiesenen Zugang (nicht `connected`) zuerst genau eine Entity und erst nach deren Erfolg die übrigen
   parallel; bei Ablehnung oder Ausfall bleibt es bei einer Anfrage. Der `full`-Zustand wartet weiter auf die ganze Menge.
+  Die zuerst gelesene Entity wechselt nach jedem Fehlversuch, damit eine einzelne dauerhaft fehlerhafte Entity die
+  übrigen nicht aufhält.
 - Die Tests waren zeitabhängig (kurze Pausen mit echtem Schlafen, Zeitstempel von Hand verschoben). `Tuning` nimmt
   jetzt Uhr, Wanduhr und Wartefunktion entgegen; die Tests schieben eine Testuhr gezielt weiter.
 

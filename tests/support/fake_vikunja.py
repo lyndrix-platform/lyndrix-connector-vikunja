@@ -58,6 +58,7 @@ class FakeVikunja:
         self.raw_body: bytes | None = None
         self.raw_wire: bytes | None = None  # sent verbatim instead of an HTTP answer, then the socket closes
         self.gate: asyncio.Event | None = None  # while set and closed, every read waits here
+        self.broken: set[int] = set()  # projects whose every read answers 500 (the rest of the server works)
         self.inflight = 0
         self.max_inflight = 0
         self._server: asyncio.AbstractServer | None = None
@@ -192,6 +193,8 @@ class FakeVikunja:
             projects = list(self.projects.values())
             return self._json(200, projects[(page - 1) * per_page : page * per_page])
         project = int(rest[0]) if rest[0].isdigit() else -1
+        if project in self.broken:
+            return self._json(500, {"message": "broken project"})
         if project not in self.projects:
             return self._json(404, {"code": 3001, "message": "project does not exist"})
         if len(rest) == 1:

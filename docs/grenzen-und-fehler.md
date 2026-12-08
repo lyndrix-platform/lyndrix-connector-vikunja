@@ -57,6 +57,12 @@ Klappt sie, liest dieselbe Runde die übrigen parallel (höchstens 4 gleichzeiti
 einen Anfrage. Ein falsches Token oder ein toter Server kostet dadurch eine Anfrage je Versuch, nicht eine je Entity.
 Der `full`-Zustand geht weiterhin erst hinaus, wenn die ganze gewünschte Menge gelesen wurde.
 
+Welche Entity zuerst gelesen wird, wechselt nach jedem Fehlversuch. Antwortet eine einzelne Entity dauerhaft mit einem
+Fehler (zum Beispiel ein Projekt, dessen Antwort zu groß ist), kommen die übrigen deshalb weiter an. Der Zugang wechselt
+in diesem Fall aber zwischen `error` und `connected`, und die Werte der übrigen können sich um bis zu eine
+Backoff-Stufe (höchstens 60 Sekunden) verspäten: Der Konnektor unterscheidet noch nicht zwischen einem Fehler des
+Zugangs und dem einer einzelnen Entity.
+
 **Rückkehr:** Jeder Wechsel zurück zu `connected` nach `auth_failed` oder `error` (gleich welche Anfrage ihn bemerkt:
 die Abfrage im Takt oder eine Abfrage `todo`/`states`) liest alle gewünschten Entities sofort neu und sendet einen
 `full`-Zustand. Bei Ausfällen (Netzfehler, `5xx`, `429`, Zeitüberschreitung) wiederholt der Konnektor mit Backoff, solange

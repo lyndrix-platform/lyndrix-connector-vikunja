@@ -192,3 +192,25 @@ async def test_an_outage_first_then_a_rejection_then_recovery(db, vk, token):
     await clock.drive(lambda: stack.host.full_states("main"), step=HOLD / 2)
     await resumed(stack, vk, fulls_before=0, clock=clock)
     await stack.stop()
+
+
+# ── One entity that keeps failing on its own ─────────────────────────────────
+
+
+async def test_one_entity_that_keeps_failing_does_not_starve_the_others(db, vk, token):
+    """The first entity in order answers 500 for good. The proving read must move on to another entity, or the
+    account never counts as connected and nothing else is ever read."""
+    seed(vk)
+    vk.add_project(3, "Test project 3")
+    vk.broken = {1}
+    clock = FakeClock()
+    stack = await make_stack(tuning=tuning(clock))
+    await stack.add_account("main", vk.url, token)
+    stack.host.want("main", [PROJECT, "todo.project_2", "todo.project_3"])
+
+    def others_arrived():
+        return any({"todo.project_2", "todo.project_3"} <= set(p["changes"]) for p in stack.host.full_states("main"))
+
+    await clock.drive(others_arrived, step=2.0)
+    assert not any(PROJECT in p["changes"] for p in stack.host.states("main")), "the broken one has no state"
+    await stack.stop()
