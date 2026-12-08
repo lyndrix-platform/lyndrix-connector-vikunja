@@ -1,0 +1,2 @@
+# Installed into vendor/ at plugin install time.
+# None: the connector uses the standard library for HTTP and what the core image already carries.

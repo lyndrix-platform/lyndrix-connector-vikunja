@@ -1,0 +1,14 @@
+-r requirements.txt
+pytest
+pytest-asyncio
+mypy
+ruff
+black
+# Present in the core image; needed for a run outside the container.
+# Pinned to what the core image ships, so a fresh environment tests the
+# plugin against the framework it runs on.
+fastapi==0.129.0
+starlette==0.52.1
+httpx
+pydantic>=2
+sqlalchemy>=2

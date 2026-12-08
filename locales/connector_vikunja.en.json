@@ -1,0 +1,16 @@
+{
+  "fields": {
+    "url": {
+      "label": "Vikunja address",
+      "help": "Base address, e.g. https://vikunja.example"
+    },
+    "token": {
+      "label": "API token",
+      "help": "Created in the settings of a dedicated Vikunja user, read-only. Stored in Vault, never shown again."
+    },
+    "verify_tls": {
+      "label": "Verify the TLS certificate",
+      "help": "Turn off only for a self-signed certificate on a trusted network."
+    }
+  }
+}
